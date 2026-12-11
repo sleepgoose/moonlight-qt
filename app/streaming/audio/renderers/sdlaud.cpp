@@ -96,37 +96,31 @@ void* SdlAudioRenderer::getAudioBuffer(int*)
 bool SdlAudioRenderer::submitAudio(int bytesWritten)
 {
     if (bytesWritten == 0) {
-        // Nothing to do
         return true;
     }
 
-    // Don't queue if there's already more than 30 ms of audio data waiting
-    // in Moonlight's audio queue.
-    if (LiGetPendingAudioDuration() > 30) {
+    // Calculate the audio duration currently waiting in SDL's queue.
+    int sdlQueuedDurationMs =
+        SDL_GetQueuedAudioSize(m_AudioDevice) / m_FrameSize * m_FrameDurationMs;
+
+    // Calculate the audio duration still pending in Moonlight's queue.
+    int pendingDurationMs = LiGetPendingAudioDuration();
+
+    // Limit the combined buffered audio to 80 ms.
+    // This avoids the interaction between the two separate queue limits.
+    if (sdlQueuedDurationMs + pendingDurationMs > 80) {
         return true;
     }
 
-    // Provide backpressure on the queue to ensure too many frames don't build up
-    // in SDL's audio queue, but don't wait forever to avoid a deadlock if the
-    // audio device fails.
-    for (int i = 0; i < 100; i++) {
-        // Our device may enter a permanent error status upon removal, so we need
-        // to recreate the audio device to pick up the new default audio device.
-        if (SDL_GetAudioDeviceStatus(m_AudioDevice) == SDL_AUDIO_STOPPED) {
-            return false;
-        }
-
-        // Only queue more samples where there is 50 ms or less in SDL's queue
-        if (SDL_GetQueuedAudioSize(m_AudioDevice) / m_FrameSize * m_FrameDurationMs <= 50) {
-            break;
-        }
-
-        SDL_Delay(1);
+    // Check whether the audio device has stopped.
+    if (SDL_GetAudioDeviceStatus(m_AudioDevice) == SDL_AUDIO_STOPPED) {
+        return false;
     }
 
+    // Queue the audio immediately without waiting in a polling loop.
     if (SDL_QueueAudio(m_AudioDevice, m_AudioBuffer, bytesWritten) < 0) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "Failed to queue audio sample: %s",
+                     "SDL_QueueAudio() failed: %s",
                      SDL_GetError());
         return false;
     }
